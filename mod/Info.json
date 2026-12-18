@@ -1,0 +1,8 @@
+{
+  "Id": "More_Bridges",
+  "DisplayName": "More Bridges",
+  "Version": "0.5.0",
+  "ManagerVersion": "0.27.3",
+  "AssemblyName": "More_Bridges.dll",
+  "EntryMethod": "More_Bridges.Main.Load"
+}
