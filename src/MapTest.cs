@@ -58,6 +58,12 @@ namespace TrestleWorkshop
         };
         private const string GoodsFactoryId = "2412049033b4548aa7c3c1bcfeacd2c2";
         private static readonly Vector3 GoodsFactoryOrigin = new Vector3(12585.959f, 179.257f, 10940.393f);
+        private static readonly Vector3 SmTurnoutAbutment = new Vector3(10779.0254f, 158.8910f, 5766.7793f);
+        private MeshRenderer smTurnoutStock;
+        private GameObject smTurnoutExtension;
+        private readonly FmTurnoutTerrain fmTurnoutTerrain = new FmTurnoutTerrain();
+        private MeshRenderer fmTurnoutStone;
+        private bool fmTerrainFailed;
         private readonly Dictionary<Entry, DistanceModel> distanceModels = new Dictionary<Entry, DistanceModel>();
         private readonly HashSet<MeshRenderer> currentScenery = new HashSet<MeshRenderer>();
         private int currentSpans;
@@ -76,6 +82,7 @@ namespace TrestleWorkshop
         private GameObject root;
         private BallastPreview ballast;
         private bool closePublished;
+        private WalkwayMode walkways;
         private SurveyLine footstepLine;
         private Vector3 origin;
         private float nextCheck;
@@ -97,6 +104,8 @@ namespace TrestleWorkshop
             model = null;
             if (!closePublished || root == null || current == null || footstepLine == null)
                 return false;
+            if (current.Type == BridgeType.Concrete)
+                return false;
             Vector3 absolute = position - OriginShift.currentMove;
             float station = footstepLine.Nearest(absolute, true);
             Vector3 right;
@@ -106,20 +115,24 @@ namespace TrestleWorkshop
                 return false;
             float lateral = Mathf.Abs(Vector3.Dot(offset, right));
             onTrack = lateral <= 1.48f;
-            bool byWalkway = (current.Site.walkway || footstepLine.Length > 100f) &&
+            bool byWalkway = walkways != WalkwayMode.None && footstepLine.Length >= 100f &&
+                (walkways == WalkwayMode.BothSides || Vector3.Dot(offset, right) > 0f) &&
                 lateral >= 1.48f && lateral <= 2.95f && station <= footstepLine.Length - current.Site.walkwayEndTrim;
             if (!onTrack && !byWalkway)
                 return false;
             model = root.transform;
-            steel = current.Type == BridgeType.Steel;
+            steel = current.Type == BridgeType.Steel || current.Type == BridgeType.ThroughTruss || current.Type == BridgeType.DeckTruss;
             return true;
         }
 
-        public void Start(TrestleCatalog catalog, IEnumerable<BridgeSite> sites, Func<BridgeSite, BridgeType> resolveType)
+        public void Start(TrestleCatalog catalog, IEnumerable<BridgeSite> sites, Func<BridgeSite, BridgeType> resolveType,
+            WalkwayMode walkwayMode)
         {
             Stop();
+            fmTerrainFailed = false;
             entries.Clear();
             failed.Clear();
+            walkways = walkwayMode;
             var estimates = catalog.existingEstimates.ToDictionary(bridge => bridge.id);
             foreach (BridgeSite site in sites.OrderBy(bridge => bridge.footingsEstimated ||
                 bridge.footings.Count == 0 || bridge.footings.Any(foot => !foot.found)))
@@ -127,7 +140,9 @@ namespace TrestleWorkshop
                 BridgeType type = resolveType(site);
                 if (type == BridgeType.Original || site.path.Count < 2)
                     continue;
-                BridgeSite draft = type == BridgeType.Steel ? site.ForSteel() : site;
+                BridgeSite draft = type == BridgeType.Steel || type == BridgeType.ThroughTruss || type == BridgeType.Concrete ||
+                    type == BridgeType.DeckTruss || type == BridgeType.Covered
+                    ? site.ForSteel() : site;
                 if (site.footings.Count == 0 || site.footings.Any(foot => !foot.found))
                 {
                     BridgeSite estimate;
@@ -139,7 +154,7 @@ namespace TrestleWorkshop
                         scenery = site.scenery, crossings = site.crossings, spacing = site.spacing,
                         deckOffset = site.deckOffset, walkway = site.walkway, hideBallast = site.hideBallast,
                         footingsEstimated = true, stockEnds = site.stockEnds, stockSpans = site.stockSpans,
-                        walkwayEndTrim = site.walkwayEndTrim, steelViaduct = site.steelViaduct,
+                        walkwayEndTrim = site.walkwayEndTrim, preserveTurnout = site.preserveTurnout, steelViaduct = site.steelViaduct,
                         steelCrossings = site.steelCrossings, steelPath = site.steelPath, steelFootings = site.steelFootings
                     };
                 }
@@ -188,6 +203,8 @@ namespace TrestleWorkshop
                     ClearPreview();
                 indexedBallast = false;
                 staticBallast.Clear();
+                RestoreSmTurnout();
+                RestoreFmTurnout();
                 return;
             }
             if (root == null && current != null && !failed.Contains(current.Site.id))
@@ -213,6 +230,10 @@ namespace TrestleWorkshop
             if (observer == null)
                 return;
             Vector3 location = observer.position - move;
+            if (!fmTerrainFailed && (location - FmTurnoutTerrain.Joint).sqrMagnitude < 700f * 700f)
+                RefreshFmTurnout(move);
+            if (smTurnoutExtension == null && (location - SmTurnoutAbutment).sqrMagnitude < 1350f * 1350f)
+                ExtendSmTurnout();
             var doubleTrackMod = UnityModManager.FindMod("DoubleTrack");
             bool doubleTrack = doubleTrackMod != null && doubleTrackMod.Active;
             var nearby = new List<KeyValuePair<Entry, float>>();
@@ -283,6 +304,11 @@ namespace TrestleWorkshop
             {
                 root = new GameObject("More Bridges " + nearest.Site.name);
                 origin = Attach(nearest, root, assets, false);
+                if (nearest.Type == BridgeType.Concrete)
+                {
+                    PublishCloseModel(root);
+                    return;
+                }
                 foreach (Transform part in root.transform)
                     part.gameObject.SetActive(false);
                 ballast = root.AddComponent<BallastPreview>();
@@ -325,16 +351,21 @@ namespace TrestleWorkshop
                 timber = new TimberGrain(ModPath);
             if (!entry.UsesGoodsFactoryAsset)
             {
-                DraftTrestle draft = DraftTrestle.Build(entry.Site, entry.Line, entry.Type == BridgeType.Steel, distant);
+                DraftTrestle draft = DraftTrestle.Build(entry.Site, entry.Line, entry.Type == BridgeType.Steel, distant,
+                    truss: entry.Type == BridgeType.ThroughTruss, walkways: walkways, concrete: entry.Type == BridgeType.Concrete,
+                    deckTruss: entry.Type == BridgeType.DeckTruss, covered: entry.Type == BridgeType.Covered);
                 draft.Attach(model, modelAssets, timber);
                 return draft.Origin;
             }
             if (goodsFactory == null)
                 goodsFactory = TrestleAsset.Load(Path.Combine(ModPath, "GoodsFactory"), timber);
             model.transform.position = GoodsFactoryOrigin + OriginShift.currentMove;
-            goodsFactory.AddTo(model.transform, !distant);
+            goodsFactory.AddTo(model.transform, false);
+            Vector3[] centerline = ReadGoodsFactoryCenterline();
+            var surveyed = new SurveyLine(centerline.Select(point => point + GoodsFactoryOrigin));
+            DraftTrestle.AttachWalkways(entry.Site, surveyed, distant, walkways, model, modelAssets, timber);
             if (!distant)
-                goodsFactory.AddRetainingBoards(model.transform, ReadGoodsFactoryCenterline());
+                goodsFactory.AddRetainingBoards(model.transform, centerline);
             return GoodsFactoryOrigin;
         }
 
@@ -382,6 +413,91 @@ namespace TrestleWorkshop
             return name.EndsWith("_LFS", StringComparison.Ordinal) ? name.Substring(0, name.Length - 4) : name;
         }
 
+        private void ExtendSmTurnout()
+        {
+            const string name = "Far_viaduct_bridge Start Object(Clone)";
+            const string meshName = "viaduct_bridge_E_01";
+            MeshRenderer[] candidates = RenderersIn("Far__x10_z5", false).Where(renderer =>
+                renderer.name == name &&
+                (renderer.transform.position - OriginShift.currentMove - SmTurnoutAbutment).sqrMagnitude < 1f)
+                .Take(2).ToArray();
+            if (candidates.Length != 1)
+                return;
+            MeshRenderer stock = candidates[0];
+            MeshFilter filter = stock.GetComponent<MeshFilter>();
+            Mesh mesh = filter == null ? null : filter.sharedMesh;
+            if (stock.forceRenderingOff || mesh == null || mesh.name != meshName ||
+                Mathf.Abs(mesh.bounds.min.z + 17f) > .10f || Mathf.Abs(mesh.bounds.max.z) > .10f)
+                return;
+
+            // Reuse the stock abutment and material. Its local origin is at the main span,
+            // so extending along local Z brings the original shape to the far bank.
+            var item = new GameObject("SM Bridge 04 stock turnout abutment");
+            item.layer = stock.gameObject.layer;
+            item.transform.SetParent(stock.transform, false);
+            item.transform.localScale = new Vector3(1f, 1f, 2.75f);
+            item.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var rendererCopy = item.AddComponent<MeshRenderer>();
+            rendererCopy.sharedMaterials = stock.sharedMaterials;
+            rendererCopy.shadowCastingMode = stock.shadowCastingMode;
+            rendererCopy.receiveShadows = stock.receiveShadows;
+            stock.forceRenderingOff = true;
+            smTurnoutStock = stock;
+            smTurnoutExtension = item;
+        }
+
+        private void RestoreSmTurnout()
+        {
+            if (smTurnoutStock != null)
+                smTurnoutStock.forceRenderingOff = false;
+            if (smTurnoutExtension != null)
+            {
+                smTurnoutExtension.SetActive(false);
+                UnityEngine.Object.Destroy(smTurnoutExtension);
+            }
+            smTurnoutStock = null;
+            smTurnoutExtension = null;
+        }
+
+        private void RefreshFmTurnout(Vector3 worldShift)
+        {
+            try
+            {
+                if (!fmTurnoutTerrain.ApplyLoadedTerrain(worldShift))
+                {
+                    if (fmTurnoutStone != null)
+                        fmTurnoutStone.forceRenderingOff = false;
+                    fmTurnoutStone = null;
+                    return;
+                }
+                if (fmTurnoutStone != null)
+                    return;
+                MeshRenderer[] matches = RenderersIn("Far__x6_z5", false).Where(renderer =>
+                    renderer.name == "Far_viaduct_bridge End Object(Clone)" &&
+                    (renderer.transform.position - worldShift - FmTurnoutTerrain.Joint).sqrMagnitude < 1f)
+                    .Take(2).ToArray();
+                if (matches.Length == 1 && !matches[0].forceRenderingOff)
+                {
+                    fmTurnoutStone = matches[0];
+                    fmTurnoutStone.forceRenderingOff = true;
+                }
+            }
+            catch (Exception error)
+            {
+                fmTerrainFailed = true;
+                RestoreFmTurnout();
+                Debug.LogWarning("[More Bridges] Could not raise the terrain under FM Bridge 03: " + error.Message);
+            }
+        }
+
+        private void RestoreFmTurnout()
+        {
+            if (fmTurnoutStone != null)
+                fmTurnoutStone.forceRenderingOff = false;
+            fmTurnoutStone = null;
+            fmTurnoutTerrain.Restore();
+        }
+
         public void RefreshScenery(bool refreshBallast = true)
         {
             RevealScenery();
@@ -391,7 +507,7 @@ namespace TrestleWorkshop
             {
                 if (closePublished)
                     visible.Add(current);
-                if (refreshBallast)
+                if (refreshBallast && ballast != null)
                     RefreshBallastScenery();
             }
             var tiles = new Dictionary<string, MeshRenderer[]>();
@@ -414,6 +530,7 @@ namespace TrestleWorkshop
             foreach (var group in entry.Site.scenery.GroupBy(key => key.scene))
             {
                 var choices = fromTile(group.Key)
+                    .Where(renderer => entry.Type != BridgeType.Concrete || !BallastPreview.IsStaticBallast(renderer))
                     .Select(renderer => new { renderer, key = SceneryKey.From(renderer) }).ToArray();
                 foreach (SceneryKey saved in group)
                 {
@@ -693,6 +810,8 @@ namespace TrestleWorkshop
         public void Stop()
         {
             running = false;
+            RestoreSmTurnout();
+            RestoreFmTurnout();
             ClearPreview();
             if (goodsFactory != null)
             {

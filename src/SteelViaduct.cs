@@ -240,6 +240,12 @@ namespace TrestleWorkshop
             timber.LoadViaductMaterials();
             AttachPart(root, assets, steel, timber.DirtyMetal, "Steel towers, girders and walkway supports");
             AttachPart(root, assets, steelTrim, timber.DirtyMetal, "Riveted plates and flanges");
+            if (throughTruss != null)
+            {
+                timber.LoadConcretePier();
+                AttachPart(root, assets, throughTruss, timber.PaintedMetal, "Through truss");
+                AttachPart(root, assets, trussPiers, timber.ConcretePier, "Rounded concrete piers");
+            }
             AttachPart(root, assets, walkwayRailing, timber.PaintedMetal, "Painted steel railing");
             AttachPart(root, assets, walkway, timber.WoodDecking, "Lengthwise walkway decking");
         }

@@ -8,7 +8,8 @@ using UnityModManagerNet;
 
 namespace More_Bridges
 {
-    public enum BridgeType { Unset, Original, Wooden, Steel, Custom }
+    public enum BridgeType { Unset, Original, Wooden, Steel, Custom, ThroughTruss, Concrete, DeckTruss, Covered }
+    public enum WalkwayMode { None = 1, OneSide, BothSides }
 
     public sealed class BridgeChoice
     {
@@ -21,6 +22,7 @@ namespace More_Bridges
         public bool TrestleBridges;
         public BridgeType Type;
         public List<BridgeChoice> CustomBridges = new List<BridgeChoice>();
+        public WalkwayMode Walkways = WalkwayMode.OneSide;
 
         public override void Save(UnityModManager.ModEntry entry)
         {
@@ -41,9 +43,18 @@ namespace More_Bridges
         private static string drawDropdown;
         private static Vector2 customScroll;
         private static string customStatus;
+        private static readonly System.Random BridgeRandom = new System.Random();
         private static readonly string[] ModeLabels =
-            { "", "Original DV Bridges", "Wooden Trestle Bridges", "Steel Deck Girder Bridges", "Custom Bridges" };
-        private static readonly string[] SiteLabels = { "", "Original DV", "Trestle Bridge", "Girder Bridge" };
+            { "", "Original DV Bridges", "Wooden Trestle Bridges", "Steel Deck Girder Bridges", "Custom Bridges", "Through Truss Bridges", "Precast Concrete Bridges", "Deck Truss Bridges", "Wooden Covered Bridges" };
+        private static readonly int[] ModeOrder =
+        {
+            (int)BridgeType.Original, (int)BridgeType.DeckTruss, (int)BridgeType.Concrete, (int)BridgeType.Steel,
+            (int)BridgeType.ThroughTruss, (int)BridgeType.Covered, (int)BridgeType.Wooden, (int)BridgeType.Custom
+        };
+        private static readonly string[] SiteLabels = { "", "Original DV", "Trestle Bridge", "Girder Bridge", "", "Through Truss", "Precast Concrete", "Deck Truss", "Wooden Covered" };
+        private static readonly string[] WalkwayLabels = { "", "No walkways", "Walkways on one side", "Walkways on both sides" };
+        private static readonly BridgeType[] RandomStyles =
+            { BridgeType.Original, BridgeType.Wooden, BridgeType.Steel, BridgeType.ThroughTruss, BridgeType.Concrete, BridgeType.DeckTruss, BridgeType.Covered };
         private const float DropdownHeight = 26f;
         private const int BridgeColumns = 3;
 
@@ -85,12 +96,20 @@ namespace More_Bridges
         private static void Draw(UnityModManager.ModEntry entry)
         {
             drawDropdown = openDropdown;
+            BridgeType previousMode = settings.Type;
             GUILayout.BeginHorizontal();
             GUILayout.Label("Bridge type", GUILayout.Width(88f), GUILayout.Height(DropdownHeight));
             bool modeOpen = drawDropdown == "mode";
-            Rect modeRect = GUILayoutUtility.GetRect(270f, DropdownHeight * (modeOpen ? ModeLabels.Length : 1),
+            Rect modeRect = GUILayoutUtility.GetRect(270f, DropdownHeight * (modeOpen ? ModeOrder.Length + 1 : 1),
                 GUILayout.Width(270f));
-            BridgeType selected = Dropdown(modeRect, "mode", settings.Type, ModeLabels);
+            BridgeType selected = (BridgeType)Dropdown(modeRect, "mode", (int)settings.Type, ModeLabels, ModeOrder);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Walkways", GUILayout.Width(88f), GUILayout.Height(DropdownHeight));
+            Rect walkwayRect = GUILayoutUtility.GetRect(270f, DropdownHeight * (drawDropdown == "walkways" ? WalkwayLabels.Length : 1),
+                GUILayout.Width(270f));
+            WalkwayMode walkways = (WalkwayMode)Dropdown(walkwayRect, "walkways", (int)settings.Walkways, WalkwayLabels);
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             if (settings.Type == BridgeType.Custom)
@@ -106,13 +125,17 @@ namespace More_Bridges
                 editedChoices = null;
                 customStatus = null;
                 settings.Type = selected;
+            }
+            if (selected != previousMode || walkways != settings.Walkways)
+            {
+                settings.Walkways = walkways;
                 if (entry.Active)
                     ApplyChoice();
                 settings.Save(entry);
             }
         }
 
-        private static BridgeType Dropdown(Rect area, string id, BridgeType value, string[] labels)
+        private static int Dropdown(Rect area, string id, int value, string[] labels, int[] order = null)
         {
             bool expanded = drawDropdown == id;
             var button = new Rect(area.x, area.y, area.width, DropdownHeight);
@@ -120,13 +143,18 @@ namespace More_Bridges
                 openDropdown = expanded ? null : id;
             if (expanded)
             {
-                for (int i = 1; i < labels.Length; i++)
+                int row = 0;
+                int count = order == null ? labels.Length - 1 : order.Length;
+                for (int index = 0; index < count; index++)
                 {
-                    button.y = area.y + i * DropdownHeight;
+                    int i = order == null ? index + 1 : order[index];
+                    if (labels[i].Length == 0)
+                        continue;
+                    button.y = area.y + ++row * DropdownHeight;
                     if (GUI.Button(button, labels[i]))
                     {
                         openDropdown = null;
-                        value = (BridgeType)i;
+                        value = i;
                     }
                 }
             }
@@ -156,10 +184,14 @@ namespace More_Bridges
             for (int row = 0; row < namedBridges.Length; row += BridgeColumns)
             {
                 int count = Mathf.Min(BridgeColumns, namedBridges.Length - row);
-                bool expanded = false;
+                int expandedRows = 0;
                 for (int column = 0; column < count; column++)
-                    expanded |= namedBridges[row + column].id == drawDropdown;
-                Rect band = GUILayoutUtility.GetRect(gridWidth, DropdownHeight * (expanded ? SiteLabels.Length : 1) + 4f,
+                {
+                    BridgeSite site = namedBridges[row + column];
+                    if (site.id == drawDropdown)
+                        expandedRows = RandomStyles.Length;
+                }
+                Rect band = GUILayoutUtility.GetRect(gridWidth, DropdownHeight * (1 + expandedRows) + 4f,
                     GUILayout.MinWidth(gridWidth), GUILayout.ExpandWidth(true));
                 float cellWidth = (band.width - gap * (BridgeColumns - 1)) / BridgeColumns;
                 for (int column = 0; column < count; column++)
@@ -170,7 +202,7 @@ namespace More_Bridges
                     var button = new Rect(x + labelWidth, band.y, Mathf.Max(1f, cellWidth - labelWidth), DropdownHeight);
                     GUI.Label(label, new GUIContent(site.DisplayName, site.name));
                     BridgeType before = editedChoices[site.id];
-                    BridgeType after = Dropdown(button, site.id, before, SiteLabels);
+                    BridgeType after = (BridgeType)Dropdown(button, site.id, (int)before, SiteLabels);
                     if (before != after)
                     {
                         editedChoices[site.id] = after;
@@ -184,6 +216,7 @@ namespace More_Bridges
             GUILayout.FlexibleSpace();
             bool save = GUILayout.Button("Save Custom Bridges", GUILayout.Width(200f), GUILayout.Height(DropdownHeight));
             bool load = GUILayout.Button("Load Custom Bridges", GUILayout.Width(200f), GUILayout.Height(DropdownHeight));
+            bool randomize = GUILayout.Button("Randomize Bridges", GUILayout.Width(170f), GUILayout.Height(DropdownHeight));
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             GUILayout.Label(customStatus ?? "");
@@ -202,8 +235,18 @@ namespace More_Bridges
                 openDropdown = null;
                 customStatus = "Saved custom bridges loaded";
             }
+            else if (randomize)
+                RandomizeChoices();
             if ((save || load) && entry.Active)
                 ApplyChoice();
+        }
+
+        private static void RandomizeChoices()
+        {
+            foreach (BridgeSite site in namedBridges)
+                editedChoices[site.id] = RandomStyles[BridgeRandom.Next(RandomStyles.Length)];
+            openDropdown = null;
+            customStatus = "Randomized bridge selections. Save Custom Bridges to apply.";
         }
 
         private static Dictionary<string, BridgeType> ReadChoices(Settings source)
@@ -211,7 +254,7 @@ namespace More_Bridges
             var choices = new Dictionary<string, BridgeType>();
             foreach (BridgeChoice choice in source.CustomBridges ?? new List<BridgeChoice>())
                 if (choice != null && !string.IsNullOrEmpty(choice.Id) &&
-                    choice.Type >= BridgeType.Original && choice.Type <= BridgeType.Steel)
+                    Array.IndexOf(RandomStyles, choice.Type) >= 0)
                     choices[choice.Id] = choice.Type;
             return choices;
         }
@@ -236,7 +279,7 @@ namespace More_Bridges
             GameObject root = new GameObject("More Bridges controls");
             UnityEngine.Object.DontDestroyOnLoad(root);
             live = root.AddComponent<LiveBridges>();
-            live.StartBridges(catalog, modPath, ResolveType);
+            live.StartBridges(catalog, modPath, ResolveType, settings.Walkways);
         }
 
         private static void Stop()
@@ -262,10 +305,10 @@ namespace More_Bridges
         private string reviewMessage = "";
         private float showReviewUntil;
 
-        internal void StartBridges(TrestleCatalog catalog, string modPath, Func<BridgeSite, BridgeType> resolveType)
+        internal void StartBridges(TrestleCatalog catalog, string modPath, Func<BridgeSite, BridgeType> resolveType, WalkwayMode walkways)
         {
             bridges.ModPath = modPath;
-            bridges.Start(catalog, catalog.accepted, resolveType);
+            bridges.Start(catalog, catalog.accepted, resolveType, walkways);
             BridgeFootsteps.Use(bridges);
             plates = new BridgePlates(catalog.accepted, modPath);
             SceneManager.sceneLoaded += SceneLoaded;

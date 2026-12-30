@@ -21,6 +21,7 @@ namespace TrestleWorkshop
         public bool walkway;
         public bool steelViaduct;
         public float walkwayEndTrim;
+        public bool preserveTurnout;
         public bool hideBallast = true;
         public bool footingsEstimated;
         public List<Vector3> path = new List<Vector3>();

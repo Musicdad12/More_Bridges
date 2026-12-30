@@ -118,7 +118,7 @@ namespace TrestleWorkshop
         private bool OverlapsDeckBounds(MeshRenderer renderer)
         {
             if (IsTurnoutBallast(renderer))
-                return true;
+                return false;
             Bounds bounds = renderer.bounds;
             bounds.center -= transform.position;
             return deckBounds.Intersects(bounds);
@@ -280,12 +280,6 @@ namespace TrestleWorkshop
                 bool pooled = pooledBallast.Contains(renderer) || IsPooledBallastMaterial(renderer);
                 var state = new Mask { Source = mesh, Filter = filter, MeshBounds = mesh.bounds, Parent = renderer.transform.parent,
                     LocalPosition = renderer.transform.localPosition, IsLod = !pooled };
-                if (IsTurnoutBallast(renderer))
-                {
-                    state.IsLod = false;
-                    HideBallast(renderer, state);
-                    continue;
-                }
                 Bounds bounds = renderer.bounds;
                 bounds.center -= transform.position;
                 List<int> nearby = FindSegments(bounds, centerline);

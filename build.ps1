@@ -12,7 +12,7 @@ $names = @(
     'UnityEngine.CoreModule.dll', 'UnityEngine.AudioModule.dll',
     'UnityEngine.ImageConversionModule.dll', 'UnityEngine.IMGUIModule.dll',
     'UnityEngine.InputLegacyModule.dll', 'UnityEngine.TextRenderingModule.dll',
-    'UnityEngine.PhysicsModule.dll', 'UnityEngine.TerrainPhysicsModule.dll',
+    'UnityEngine.PhysicsModule.dll', 'UnityEngine.TerrainModule.dll', 'UnityEngine.TerrainPhysicsModule.dll',
     'Newtonsoft.Json.dll', 'netstandard.dll'
 )
 $references = foreach ($name in $names) {
@@ -23,15 +23,16 @@ $references = foreach ($name in $names) {
     "/reference:$reference"
 }
 $sources = Get-ChildItem (Join-Path $PSScriptRoot 'src') -Filter '*.cs' | Select-Object -ExpandProperty FullName
+$manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'mod\Info.json') -Raw | ConvertFrom-Json
 $output = Join-Path $PSScriptRoot 'dist'
-$mod = Join-Path $output 'More_Bridges'
+$mod = Join-Path $output $manifest.Id
 New-Item -ItemType Directory -Force $mod | Out-Null
 Copy-Item (Join-Path $PSScriptRoot 'mod\*') $mod -Recurse -Force
-& $compiler /nologo /target:library /optimize+ "/out:$mod\More_Bridges.dll" @references @sources
+$assembly = Join-Path $mod $manifest.AssemblyName
+& $compiler /nologo /target:library /optimize+ "/out:$assembly" @references @sources
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed with exit code $LASTEXITCODE."
 }
-$version = (Get-Content -LiteralPath (Join-Path $mod 'Info.json') -Raw | ConvertFrom-Json).Version
-$archive = Join-Path $output "More_Bridges_$version.zip"
+$archive = Join-Path $output "$($manifest.Id)_$($manifest.Version).zip"
 Compress-Archive -LiteralPath $mod -DestinationPath $archive -Force
 Write-Output $archive

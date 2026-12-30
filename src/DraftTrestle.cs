@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using More_Bridges;
 using DV.OriginShift;
 using UnityEngine;
 
@@ -16,13 +17,15 @@ namespace TrestleWorkshop
         private readonly bool textured;
         private readonly bool repeating;
         private readonly float tileSize;
+        private readonly bool wholePerimeter;
         private readonly int grainSeed;
         private static readonly int[] BoxSides = { 0, 1, 2, 3, 7, 6, 5, 4, 0, 4, 5, 1,
             1, 5, 6, 2, 2, 6, 7, 3, 3, 7, 4, 0 };
 
-        public DraftMesh(string seed = null, bool repeating = false, float tileSize = 0f)
+        public DraftMesh(string seed = null, bool repeating = false, float tileSize = 0f, bool wholePerimeter = false)
         {
             this.tileSize = tileSize;
+            this.wholePerimeter = wholePerimeter;
             this.repeating = repeating || tileSize > 0f;
             if (seed == null)
                 return;
@@ -77,6 +80,8 @@ namespace TrestleWorkshop
                         float u = (index < 4 ? lengthOffset : textureEnd) / scale;
                         float around = index % 4 == 0 && i == 20 ? 1f : perimeter[index % 4] / (2f * (width + depth));
                         float acrossScale = tileSize > 0f ? 2f * (width + depth) / tileSize : 1f;
+                        if (wholePerimeter)
+                            acrossScale = Mathf.Max(1, Mathf.RoundToInt(acrossScale));
                         uv.Add(i < 8
                             ? new Vector2(0.5f + Vector3.Dot(p, right.normalized) / scale,
                                 0.5f + Vector3.Dot(p, up.normalized) * acrossScale / (width + depth))
@@ -201,7 +206,8 @@ namespace TrestleWorkshop
         }
 
         private void Strip(Vector3 a, Vector3 rightA, Vector3 b, Vector3 rightB, float width, float depth,
-            bool mapWalkway, float startV, float endV, bool capStart, bool capEnd, bool lengthwise = false)
+            bool mapWalkway, float startV, float endV, bool capStart, bool capEnd, bool lengthwise = false, float uScale = 1f,
+            bool rotateWoodGrain = false)
         {
             Vector3 vertical = Vector3.up * (depth / 2f);
             rightA *= width / 2f;
@@ -225,8 +231,10 @@ namespace TrestleWorkshop
                     if (lengthwise)
                     {
                         float height = crossSection >= 2 ? depth / width : 0f;
-                        uv.Add(i < 8 ? new Vector2(across, along + height) :
-                            i == 12 || i == 20 ? new Vector2(across + height, along) : new Vector2(across, along));
+                        Vector2 mapped = i < 8 ? new Vector2(across * uScale, along + height * uScale) :
+                            i == 12 || i == 20 ? new Vector2((across + height) * uScale, along) :
+                            new Vector2(across * uScale, along);
+                        uv.Add(rotateWoodGrain ? new Vector2(mapped.x, -mapped.y) : mapped);
                         continue;
                     }
                     uv.Add(new Vector2(across, along));
@@ -234,12 +242,19 @@ namespace TrestleWorkshop
             }
         }
 
-        public void LengthwiseWalkwayStrip(Vector3 a, Vector3 rightA, Vector3 b, Vector3 rightB, float width,
+        public void ConcreteStrip(Vector3 a, Vector3 rightA, Vector3 b, Vector3 rightB, float width,
             float depth, float start, float end, bool capStart, bool capEnd)
         {
-            // The decking image has vertical boards, so V follows the curved centerline.
+            const float scale = 2.6f;
+            Strip(a, rightA, b, rightB, width, depth, true, start / scale, end / scale,
+                capStart, capEnd, true, width / scale);
+        }
+
+        public void LengthwiseWalkwayStrip(Vector3 a, Vector3 rightA, Vector3 b, Vector3 rightB, float width,
+            float depth, float start, float end, bool capStart, bool capEnd, bool rotateWoodGrain = false)
+        {
             Strip(a, rightA, b, rightB, width, depth, true, start / TimberGrain.WalkwayRepeatLength,
-                end / TimberGrain.WalkwayRepeatLength, capStart, capEnd, true);
+                end / TimberGrain.WalkwayRepeatLength, capStart, capEnd, true, rotateWoodGrain: rotateWoodGrain);
         }
 
         private void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
@@ -248,6 +263,97 @@ namespace TrestleWorkshop
             Vertices.Add(a); Vertices.Add(b); Vertices.Add(c); Vertices.Add(d);
             Faces.Add(first); Faces.Add(first + 1); Faces.Add(first + 2);
             Faces.Add(first); Faces.Add(first + 2); Faces.Add(first + 3);
+        }
+
+        public void DoubleSidedPanel(Vector3 a, Vector3 b, Vector3 c, Vector3 d,
+            Vector2 uvA, Vector2 uvB, Vector2 uvC, Vector2 uvD)
+        {
+            Quad(a, b, c, d);
+            uv.Add(uvA); uv.Add(uvB); uv.Add(uvC); uv.Add(uvD);
+            Quad(d, c, b, a);
+            uv.Add(uvD); uv.Add(uvC); uv.Add(uvB); uv.Add(uvA);
+        }
+
+        public void UpwardCollisionPanel(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            UpwardCollisionTriangle(a, b, c);
+            UpwardCollisionTriangle(a, c, d);
+        }
+
+        private void UpwardCollisionTriangle(Vector3 a, Vector3 b, Vector3 c)
+        {
+            float facing = Vector3.Cross(b - a, c - a).y;
+            if (Mathf.Abs(facing) > .00001f)
+                Triangle(a, facing > 0f ? b : c, facing > 0f ? c : b);
+        }
+
+        public void RoundedPier(Vector3 center, Vector3 right, float halfWidth, float radius, float baseY, float topY)
+        {
+            const int arcSteps = 16;
+            const float metersPerTile = 3.30f;
+            Vector3 forward = Vector3.Cross(right, Vector3.up);
+            var ring = new Vector3[2 * (arcSteps + 1)];
+            for (int side = 0; side < 2; side++)
+                for (int i = 0; i <= arcSteps; i++)
+                {
+                    float angle = (-.5f + side + (float)i / arcSteps) * Mathf.PI;
+                    float offset = halfWidth - radius;
+                    ring[side * (arcSteps + 1) + i] = right * ((side == 0 ? offset : -offset) + radius * Mathf.Cos(angle)) +
+                        forward * (radius * Mathf.Sin(angle));
+                }
+            var distances = new float[ring.Length + 1];
+            for (int i = 0; i < ring.Length; i++)
+                distances[i + 1] = distances[i] + Vector3.Distance(ring[i], ring[(i + 1) % ring.Length]);
+            float perimeter = distances[ring.Length];
+            int repeats = Mathf.Max(1, Mathf.RoundToInt(perimeter / metersPerTile));
+            Vector3 bottom = new Vector3(center.x, baseY, center.z);
+            Vector3 top = new Vector3(center.x, topY, center.z);
+            float vertical = (topY - baseY) / metersPerTile;
+            float vBase = baseY / metersPerTile;
+            for (int i = 0; i < ring.Length; i++)
+            {
+                Vector3 a = ring[i], b = ring[(i + 1) % ring.Length];
+                float u0 = distances[i] * repeats / perimeter, u1 = distances[i + 1] * repeats / perimeter;
+                Quad(bottom + a, top + a, top + b, bottom + b);
+                uv.Add(new Vector2(u0, vBase)); uv.Add(new Vector2(u0, vBase + vertical));
+                uv.Add(new Vector2(u1, vBase + vertical)); uv.Add(new Vector2(u1, vBase));
+
+                Vector2 uvA = new Vector2(Vector3.Dot(a, right), Vector3.Dot(a, forward)) / metersPerTile;
+                Vector2 uvB = new Vector2(Vector3.Dot(b, right), Vector3.Dot(b, forward)) / metersPerTile;
+                Triangle(top, top + b, top + a);
+                uv.Add(Vector2.zero); uv.Add(uvB); uv.Add(uvA);
+                Triangle(bottom, bottom + a, bottom + b);
+                uv.Add(Vector2.zero); uv.Add(uvA); uv.Add(uvB);
+            }
+        }
+
+        public void TaperedMasonryPier(Vector3 center, Vector3 right, float bottom, float top, float halfWidth)
+        {
+            Vector3 forward = Vector3.Cross(right, Vector3.up);
+            float taper = Mathf.Min(1.05f, (top - bottom) * .045f);
+            Vector3 lo = new Vector3(center.x, bottom, center.z);
+            Vector3 hi = new Vector3(center.x, top, center.z);
+            float[] signs = { -1f, 1f, 1f, -1f };
+            var foot = new Vector3[4];
+            var head = new Vector3[4];
+            for (int i = 0; i < 4; i++)
+            {
+                float x = signs[i], z = signs[(i + 3) % 4];
+                foot[i] = lo + right * (x * (halfWidth + taper)) + forward * (z * (.58f + taper));
+                head[i] = hi + right * (x * halfWidth) + forward * (z * .58f);
+            }
+            const float tile = 2.65f;
+            for (int i = 0; i < 4; i++)
+            {
+                int j = (i + 1) % 4;
+                float u = Vector3.Distance(foot[i], foot[j]) / tile;
+                float v = (top - bottom) / tile;
+                Quad(foot[i], head[i], head[j], foot[j]);
+                uv.Add(Vector2.zero); uv.Add(new Vector2(0f, v));
+                uv.Add(new Vector2(u, v)); uv.Add(new Vector2(u, 0f));
+            }
+            Quad(head[3], head[2], head[1], head[0]);
+            uv.Add(Vector2.zero); uv.Add(Vector2.right); uv.Add(Vector2.one); uv.Add(Vector2.up);
         }
 
         public Mesh Create(string name)
@@ -276,18 +382,40 @@ namespace TrestleWorkshop
 
         private DraftTrestle(Vector3 origin, string seed) { Origin = origin; wood = new DraftMesh(seed); }
 
-        public static DraftTrestle Build(BridgeSite site, SurveyLine line, bool steel, bool distant)
+        public static DraftTrestle Build(BridgeSite site, SurveyLine line, bool steel, bool distant,
+            bool truss = false, WalkwayMode walkways = WalkwayMode.OneSide, bool concrete = false,
+            bool deckTruss = false, bool covered = false)
         {
             List<float> stations = TerrainSurvey.Stations(site, line);
             if (site.footings.Count != stations.Count * 4 || site.footings.Any(foot => !foot.found))
                 throw new InvalidOperationException("Complete the footing survey before generating. Move toward missing terrain and survey again.");
 
             var draft = new DraftTrestle(line.Points[0], site.id);
+            if (covered)
+            {
+                draft.BuildCoveredBridge(site, line, stations, distant);
+                return draft;
+            }
+            if (deckTruss)
+            {
+                draft.BuildDeckTruss(site, line, stations, distant, walkways);
+                return draft;
+            }
+            if (concrete)
+            {
+                draft.BuildConcreteViaduct(site, line, stations, distant);
+                return draft;
+            }
+            if (truss)
+            {
+                draft.BuildThroughTruss(site, line, stations, distant);
+                draft.BuildSelectedWalkways(site, line, distant, walkways, true);
+                return draft;
+            }
             if (steel)
             {
                 draft.BuildSteelViaduct(site, line, stations, distant);
-                if (site.walkway || line.Length > 100f)
-                    draft.BuildWalkway(site, line, distant, true);
+                draft.BuildSelectedWalkways(site, line, distant, walkways, true);
                 return draft;
             }
             var previousHeads = new Vector3[4];
@@ -356,8 +484,7 @@ namespace TrestleWorkshop
                 previousBases = bases;
             }
             draft.BuildDeck(site, line, distant);
-            if (site.walkway || line.Length > 100f)
-                draft.BuildWalkway(site, line, distant);
+            draft.BuildSelectedWalkways(site, line, distant, walkways, false);
             return draft;
         }
 
@@ -414,7 +541,7 @@ namespace TrestleWorkshop
             }
         }
 
-        private void BuildWalkway(BridgeSite site, SurveyLine line, bool distant, bool metal = false)
+        private void BuildWalkway(BridgeSite site, SurveyLine line, bool distant, bool metal = false, bool left = false)
         {
             const float inner = 1.79f;
             const float outer = 2.72f;
@@ -427,6 +554,7 @@ namespace TrestleWorkshop
                 return;
             DraftMesh frame = metal ? steel : wood;
             DraftMesh railing = metal ? walkwayRailing : wood;
+            float winding = left ? -1f : 1f;
             Vector3 datum = Origin - Vector3.up * (site.deckOffset + 0.03f);
             if (!distant && !metal)
             {
@@ -441,6 +569,11 @@ namespace TrestleWorkshop
                     Vector3 rightA, rightB;
                     Vector3 a = line.At(startDistance, out rightA) - datum + rightA * deckSide;
                     Vector3 b = line.At(endDistance, out rightB) - datum + rightB * deckSide;
+                    if (left)
+                    {
+                        a -= rightA * (2f * deckSide);
+                        b -= rightB * (2f * deckSide);
+                    }
                     walkway.WalkwayStrip(a, rightA, b, rightB, width, 0.10f, startDistance, endDistance);
                 }
             }
@@ -453,6 +586,8 @@ namespace TrestleWorkshop
                 Vector3 right;
                 float distance = Mathf.Min(line.Length * i / sections, walkwayEnd);
                 Vector3 deck = line.At(distance, out right) - datum;
+                if (left)
+                    right = -right;
                 Vector3 post = deck + right * postSide;
                 float postSize = metal ? 0.065f : 0.105f;
                 railing.Beam(post - Vector3.up * 0.16f, post + Vector3.up, right, postSize, postSize);
@@ -472,12 +607,12 @@ namespace TrestleWorkshop
                             railWidth, railDepth, lengthOffset: previousDistance, endDistance: distance);
                     if (metal)
                     {
-                        walkway.LengthwiseWalkwayStrip(deckA, previousRight, deckB, right, width, 0.10f,
+                        walkway.LengthwiseWalkwayStrip(deckA, previousRight * winding, deckB, right * winding, width, 0.10f,
                             previousDistance, distance, i == 1, distance >= walkwayEnd);
                     }
                     else if (distant)
                     {
-                        walkway.WalkwayStrip(deckA, previousRight, deckB, right, width, 0.10f,
+                        walkway.WalkwayStrip(deckA, previousRight * winding, deckB, right * winding, width, 0.10f,
                             previousDistance, distance);
                     }
                     if (!distant)
@@ -501,9 +636,9 @@ namespace TrestleWorkshop
                             wood.Beam(deck + right * 1.25f - Vector3.up * 0.73f,
                                 deck + right * 2.66f - Vector3.up * 0.11f, Vector3.Cross(right, Vector3.up), 0.14f, 0.14f);
                         }
-                        walkwayCollision.CollisionStrip(deckA, previousRight, deckB, right, width, 0.10f);
-                        walkwayCollision.CollisionStrip(railA + Vector3.up * 0.50f, previousRight,
-                            railB + Vector3.up * 0.50f, right, railWidth, 1.0f);
+                        walkwayCollision.CollisionStrip(deckA, previousRight * winding, deckB, right * winding, width, 0.10f);
+                        walkwayCollision.CollisionStrip(railA + Vector3.up * 0.50f, previousRight * winding,
+                            railB + Vector3.up * 0.50f, right * winding, railWidth, 1.0f);
                     }
                 }
                 previous = deck;
@@ -514,6 +649,23 @@ namespace TrestleWorkshop
             }
         }
 
+        private void BuildSelectedWalkways(BridgeSite site, SurveyLine line, bool distant, WalkwayMode mode, bool metal)
+        {
+            if (line.Length < 100f || mode == WalkwayMode.None)
+                return;
+            BuildWalkway(site, line, distant, metal);
+            if (mode == WalkwayMode.BothSides)
+                BuildWalkway(site, line, distant, metal, left: true);
+        }
+
+        public static void AttachWalkways(BridgeSite site, SurveyLine line, bool distant, WalkwayMode mode,
+            GameObject root, List<UnityEngine.Object> assets, TimberGrain timber)
+        {
+            var draft = new DraftTrestle(line.Points[0], site.id);
+            draft.BuildSelectedWalkways(site, line, distant, mode, false);
+            draft.Attach(root, assets, timber);
+        }
+
         public void Attach(GameObject root, List<UnityEngine.Object> assets, TimberGrain timber)
         {
             root.transform.position = Origin + OriginShift.currentMove;
@@ -522,7 +674,35 @@ namespace TrestleWorkshop
                 throw new InvalidOperationException("Could not load the preview material shader.");
             AttachPart(root, assets, wood, timber.Material, "Timber");
             AttachPart(root, assets, repeatingWood, timber.RepeatingMaterial, "Poles and stringers");
-            if (steel.Faces.Count != 0)
+            if (coveredFrame != null)
+            {
+                timber.LoadCoveredBridge();
+                AttachPart(root, assets, coveredFrame, timber.RepeatingMaterial, "Covered bridge timber framing");
+                AttachPart(root, assets, coveredSiding, timber.CoveredSiding, "Red board siding and portal trim");
+                AttachPart(root, assets, coveredRoof, timber.CoveredRoof, "Weathered gable roof");
+                AttachPart(root, assets, coveredStone, timber.CoveredPier, "Covered bridge fieldstone piers");
+                AttachCoveredRoofCollision(root.transform, assets);
+            }
+            if (concreteDeck != null)
+            {
+                timber.LoadConcrete();
+                AttachPart(root, assets, concreteDeck, timber.Concrete, "Precast concrete deck");
+                AttachPart(root, assets, concretePiers, timber.ConcretePier, "Precast concrete piers");
+            }
+            if (deckTrussFrame != null)
+            {
+                timber.LoadDeckTruss();
+                timber.LoadConcretePier();
+                AttachPart(root, assets, deckTrussFrame, timber.DeckTrussBlue, "Blue deck trusses");
+                AttachPart(root, assets, deckTrussPiers, timber.DeckTrussStone, "Tapered masonry piers");
+                AttachPart(root, assets, deckTrussSupports, timber.ConcretePier, "Deck truss caps, bearings and stair abutments");
+                if (deckTrussBoards.Faces.Count != 0)
+                {
+                    timber.LoadDeckTrussBoards();
+                    AttachPart(root, assets, deckTrussBoards, timber.DeckTrussBoards, "Old wood deck truss walkway");
+                }
+            }
+            if (steel.Faces.Count != 0 || steelTrim.Faces.Count != 0)
                 AttachSteel(root, assets, timber);
             else
                 AttachPart(root, assets, walkway, timber.WalkwayMaterial, "Walkway boards");
@@ -532,7 +712,16 @@ namespace TrestleWorkshop
                 collision.transform.SetParent(root.transform, false);
                 Mesh mesh = walkwayCollision.Create(collision.name);
                 assets.Add(mesh);
-                collision.AddComponent<MeshCollider>().sharedMesh = mesh;
+                var collider = collision.AddComponent<MeshCollider>();
+                collider.sharedMesh = mesh;
+                if (concreteDeck != null || deckTrussFrame != null)
+                {
+                    var material = new PhysicMaterial(concreteDeck != null ? "defaultMaterial_ROCK" : "defaultMaterial_METAL");
+                    assets.Add(material);
+                    collider.sharedMaterial = material;
+                    if (deckTrussFrame != null)
+                        AttachDeckTrussStairCollision(root.transform, material);
+                }
             }
             if (stone.Faces.Count != 0)
             {

@@ -21,6 +21,14 @@ namespace TrestleWorkshop
         public Material DirtyMetal { get; private set; }
         public Material PaintedMetal { get; private set; }
         public Material WoodDecking { get; private set; }
+        public Material Concrete { get; private set; }
+        public Material ConcretePier { get; private set; }
+        public Material DeckTrussBlue { get; private set; }
+        public Material DeckTrussStone { get; private set; }
+        public Material DeckTrussBoards { get; private set; }
+        public Material CoveredSiding { get; private set; }
+        public Material CoveredRoof { get; private set; }
+        public Material CoveredPier { get; private set; }
 
         public TimberGrain(string modPath)
         {
@@ -84,6 +92,54 @@ namespace TrestleWorkshop
             }
         }
 
+        public void LoadConcretePier()
+        {
+            if (ConcretePier == null)
+                ConcretePier = LoadViaductMaterial("Seamless grey floor concrete stone pavement texture.jpg", 0f, .12f);
+        }
+
+        public void LoadConcrete()
+        {
+            if (Concrete == null)
+                Concrete = LoadViaductMaterial("Precast_Concrete.png", 0f, .18f);
+            LoadConcretePier();
+        }
+
+        public void LoadDeckTruss()
+        {
+            LoadViaductMaterials();
+            if (DeckTrussBlue == null)
+            {
+                DeckTrussBlue = new Material(PaintedMetal) { name = "Deck truss blue", color = new Color(.22f, .42f, .59f) };
+                viaductAssets.Add(DeckTrussBlue);
+            }
+            if (DeckTrussStone == null)
+                DeckTrussStone = LoadViaductMaterial("Deck_Truss_Masonry.png", 0f, .11f);
+        }
+
+        public void LoadDeckTrussBoards()
+        {
+            if (DeckTrussBoards == null)
+                DeckTrussBoards = LoadViaductMaterial("old wood boards texture-seamless.png", 0f, .12f);
+        }
+
+        public void LoadCoveredBridge()
+        {
+            LoadViaductMaterials();
+            if (CoveredPier == null)
+                CoveredPier = LoadViaductMaterial("Covered_Fieldstone_Seamless.png", 0f, .12f);
+            if (CoveredSiding != null)
+                return;
+            CoveredSiding = new Material(RepeatingMaterial)
+                { name = "Weathered red painted timber", color = new Color(.78f, .31f, .25f) };
+            CoveredRoof = new Material(DirtyMetal)
+                { name = "Weathered covered bridge roofing", color = new Color(.41f, .43f, .43f) };
+            CoveredRoof.SetFloat("_Metallic", .08f);
+            CoveredRoof.SetFloat("_Glossiness", .14f);
+            viaductAssets.Add(CoveredSiding);
+            viaductAssets.Add(CoveredRoof);
+        }
+
         private Material LoadViaductMaterial(string file, float metallic, float gloss)
         {
             var texture = new Texture2D(2, 2, TextureFormat.RGB24, true);
@@ -108,7 +164,8 @@ namespace TrestleWorkshop
             foreach (UnityEngine.Object asset in viaductAssets)
                 UnityEngine.Object.Destroy(asset);
             viaductAssets.Clear();
-            DirtyMetal = PaintedMetal = WoodDecking = null;
+            DirtyMetal = PaintedMetal = WoodDecking = Concrete = ConcretePier = DeckTrussBlue = DeckTrussStone = DeckTrussBoards = null;
+            CoveredSiding = CoveredRoof = CoveredPier = null;
         }
 
         public static Vector2 Uv(int variant, float along, float across)
